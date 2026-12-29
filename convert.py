@@ -2,7 +2,7 @@
 pack.py puts them into the archive. PAIR counts the models of the stand-in: genders or forms.
 It takes the place of STAND_IN: the game finds animations and effect points by number, so both keep the numbers of that model."""
 import sys; sys.dont_write_bytecode = True; sys.path[:0] = [sys.argv[1]]
-import math, struct, json, os
+import math, struct, json, os, re
 import numpy as np
 import rom3ds, gfmodel, gfmotion, gftexture, unfsys, sdr
 from sdrwrite import *
@@ -21,6 +21,7 @@ female = number not in FORMS and pair_no == 1; form = own_form or form
 tune = json.load(open(HERE + '/tune.json')).get('%d_%d' % (tag, pair_no), {}) if os.path.exists(HERE + '/tune.json') else {}
 UNIT, FPS, SATURATION, GAIN = 0.1 * tune.get('size', 1.0), 30.0, tune.get('saturation', 1.0), tune.get('gain', 1.0)
 ZA = SHIELD = GEN9 = False # this file can also convert Pokemon of later games; their readers are not part of this
+if SHIELD: tune = {}; UNIT, SATURATION, GAIN = 0.1, 1.25, 1.13 # the newer games add light and colour when they draw; tune.json is for the pictures of Ultra Sun
 rom = rom3ds.Rom3DS(sys.argv[2]); slot = rom.read_pokemon_slot(number, form, female); gf = gfmodel.read_gfmodel(slot['model_pc'][0]); read_motion = gfmotion.read_gfmotion
 if not SHIELD:
     bank = lambda e: rom3ds.parse_mini(rom.garc('/a/0/9/4').get_entry(1 + slot['asset_slot'] * 9 + e))[1]
@@ -47,6 +48,35 @@ def matrix(q):
 def to_euler(m): return np.array([math.atan2(m[2,1], m[2,2]), math.asin(max(-1, min(1, -m[2,0]))), math.atan2(m[1,0], m[0,0])])
 def affine(m, t): a = np.eye(4); a[:3, :3] = m; a[:3, 3] = t; return a
 
+# --- parts that the games swap between motions: open and folded wings, Gholdengo's board, Sandslash's ball ---
+idle = bank(4)[0] if SHIELD else gfmotion.read_gfmotion(slot['battle_motions'][0])
+visible = lambda mesh: not idle['visibility'].get(mesh) or any(idle['visibility'][mesh])
+SWAP = {'pm0427_00_00_left_straightear_mesh_shape': 'LEarB'} if number == 427 and SHIELD else {} # Buneary: this one is there while the rolled ear is made small
+HIDES, EXTRA = set(), set(SWAP) & {m['name'] for m in gf['meshes']}
+for e, i in ((4, 8), (4, 9), (4, 12), (4, 16), (4, 17), (6, 3)) if SHIELD else ():
+    v = ((bank(e)[i:i + 1] or [None])[0] or {}).get('visibility'); have = {x['name'] for x in gf['meshes']}
+    if v is None: continue
+    if not (ZA or GEN9): v.update((m, [True]) for m in have if not visible(m) and m not in v) # Shield tells only what is hidden: Pidove's open wings
+    now = {m for m in have if any(v.get(m) or ()) and not visible(m)}; gone = {m for m in have if m in v and not all(v[m]) and visible(m)}
+    if (e, i) == (6, 3) and not now: # what nothing takes the place of stays, by the user's wish: Ogerpon's mask, Hoopa's hands
+        for m in {m for m in gone if 'eye' not in m.lower()}: del v[m]; gone.discard(m); print('stays while it runs', m)
+    EXTRA |= now; HIDES |= gone
+def own_bones():
+    """meshes that share bones with others get bones of their own, copies that hang on the real ones: made tiny they hide just this mesh"""
+    names = [b['name'] for b in gf['skeleton']]; kids = {}; users = {}
+    for i, b in enumerate(gf['skeleton']): kids.setdefault(b['parent'], []).append(i)
+    for m in gf['meshes']:
+        for s in m['submeshes'] if visible(m['name']) or m['name'] in EXTRA else (): users.setdefault(m['name'], set()).update(b for w in s['weights'] for b, k in w if k > .004 and b < len(names))
+    for m in gf['meshes']:
+        n = m['name']; mine = users.get(n)
+        if n not in EXTRA | HIDES or not mine: continue
+        if not any(mine & x for q, x in users.items() if q != n) and all(c in mine for b in mine for c in kids.get(names[b], [])): continue
+        new = {}
+        for b in sorted(mine): new[b] = len(gf['skeleton']); gf['skeleton'].append(dict(gf['skeleton'][b], name='%s~%d' % (names[b], new[b]), parent=names[b], flags=0, scale=(1., 1., 1.), rotation=(0., 0., 0.), translation=(0., 0., 0.)))
+        for s in m['submeshes']: s['weights'] = [[(new.get(b, b), k) for b, k in w] for w in s['weights']]
+        users[n] = set(new.values()); print('bones of its own', n, len(new))
+if SHIELD and EXTRA | HIDES and not any('~' in b['name'] for b in gf['skeleton']): own_bones()
+
 # --- bones: those that move or carry skin, under numbers that the stand-in uses for bones of its own ---
 bones = [b for b in gf['skeleton'] if not b['name'].endswith('Skin') and '_00' not in b['name']]
 at = {b['name']: i for i, b in enumerate(bones)}; all_names = [b['name'] for b in gf['skeleton']]
@@ -69,9 +99,7 @@ ORIGIN, CENTER = free[:2]; free = free[2:]
 ids = free[:len(bones)]; spare = [i for i in free[len(bones):] if i < len(old['nodes'])]; total = max(len(old['nodes']), max(ids) + 1, CENTER + 1)
 
 # --- the mesh ---
-idle = bank(4)[0] if SHIELD else gfmotion.read_gfmotion(slot['battle_motions'][0])
-visible = lambda mesh: not idle['visibility'].get(mesh) or any(idle['visibility'][mesh])
-subs = [(m, s) for m in gf['meshes'] for s in m['submeshes'] if visible(m['name'])]
+subs = [(m, s) for m in gf['meshes'] for s in m['submeshes'] if visible(m['name']) or m['name'] in EXTRA]
 materials = {m['name']: m for m in gf['materials']}
 # what the 3DS does with its shaders and Battle Revolution's materials cannot: replaced or left out
 for n, m in materials.items(): # the colours are in the second picture: Marshadow, and where the first one is only a filler
@@ -80,6 +108,8 @@ for n, m in materials.items(): # the colours are in the second picture: Marshado
 shader = {n: m['fsh'].split('pm_')[-1] for n, m in materials.items()}; adds, ball, wings, late, shell, eyed = set(), {}, set(), set(), set(), {m['tex_coords'][0]['name'] for m in materials.values() if m['tex_coords'] and 'betbeton' not in m['fsh']}
 def drawn(n):
     m = materials[n]; tc = m['tex_coords']
+    if SHIELD and (n.startswith('eff_') and number in (717, 718) or n.endswith('IncNon') or 990 <= number <= 994 and tag == number and GEN9 and shader[n].endswith('Transparent')): print('left out', n); return False # lights and scales around Yveltal and Zygarde, the light around Morelull's caps and Rapidash's horn; dark glass before the eyes of the Iron ones
+    if number == 755: m['cull_mode'] = 0 # its caps are open below
     if not tc: print('no picture', n, shader[n]); return False
     blend = (m['blend_src'], m['blend_dst']) if m['blend_enabled'] else None
     if shader[n].startswith('betbeton_Beto'): return False # shadows of the drips; a hole in the picture
@@ -114,7 +144,7 @@ def cell(material, motion, frame):
     v = list(tc['scale']) + [tc['rotation']] + list(tc['translation'])
     if ch: v = [gfmotion.evaluate_track(c, frame, d) if c else d for c, d in zip(ch, v)]
     pl = (motion or {}).get('places', {}).get(material)
-    if pl: k = min(int(frame), motion['frames']); g = lambda n: pl[n][k] if n in pl else 0.0; v[3:5] = -(g('ColorBaseU') + g('ColorUVTranslateU')) / v[0], -(g('ColorBaseV') + g('ColorUVTranslateV')) / v[1]
+    if pl: k = min(int(frame), motion['frames']); g = lambda n: pl[n][k] if n in pl else 0.0; v[3:5] = -g('ColorBaseU') / v[0] - g('ColorUVTranslateU'), -(g('ColorBaseV') - g('ColorUVTranslateV')) / v[1] # downwards
     return np.array(v[:2]), np.array(v[3:5])
 verts, uvs, along, tris, like, baked, where_ball = [], [], {}, {}, {}, {}, {}
 # Fire: an outline that climbs, over the colours of FireSten along the flame, over a flicker. All of it glows by itself
@@ -172,6 +202,7 @@ for mesh, s in subs:
             b = at.get(all_names[b], 0) if b < len(all_names) else 0; ws[b] = ws.get(b, 0) + k
         ws = sorted(ws.items(), key=lambda x: -x[1]); tot = sum(k for _, k in ws) or 1
         verts.append((np.array(p[:3]) * UNIT, np.array(n[:3]), [(b, k / tot) for b, k in ws if k / tot > 0.004] or [(0, 1.0)]))
+    if s['name'] in ball: verts[base:] = [(v[0] + .025 * np.ptp([x[0] for x in verts[base:]], axis=0).min() * v[1] / (np.linalg.norm(v[1]) or 1), *v[1:]) for v in verts[base:]] # it lies on a white ball of the same size
     if s['name'] in ball: uvs.extend((.5 + .48 * n[0] / (np.linalg.norm(n[:3]) or 1), .5 - .48 * n[1] / (np.linalg.norm(n[:3]) or 1)) for n in s['normals']); where_ball[s['name']] = np.array([(sc * (np.array(u[:2]) - tr)) for u in s['uv0']])
     elif fire: here, there = bake(s); along.update((ub + i, (q[0], 1 - q[1])) for i, q in enumerate(there)); uvs.extend((q[0], 1 - q[1]) for q in here)
     else: uvs.extend((q[0], 1 - q[1]) for q in (sc * (np.array(u[:2]) - tr) for u in s['uv0']))
@@ -209,10 +240,39 @@ def motion(kind):
         if (e, i) not in motions:
             data = next((d for d in (bank(e), base_bank(e)) if i < len(d) and d[i]), None); motions[e, i] = read_motion(data[i]) if data else None
         if motions[e, i] and motions[e, i]['bones']: return motions[e, i], (e, i)
+OWN = {} # meshes with bones that move nothing else: these can be hidden by making them tiny (Spearow's folded wings while the others are open)
+for mesh, s in subs: OWN.setdefault(mesh['name'], set()).update(at.get(all_names[b], 0) for w in s['weights'] for b, k in w if k > .004 and b < len(all_names))
+OWN = {m: b for m, b in OWN.items() if not b & set().union(*(x for q, x in OWN.items() if q != m)) and all(i in b for i in range(len(bones)) for q in [parent[i]] if q in b)}
+if EXTRA - set(OWN): print('NO BONES OF THEIR OWN', EXTRA - set(OWN))
 def sample(mo):
+    out = sample_all(mo); out = sway(list(out), mo) if number in RIBBONS else out; n = mo['frames'] + 1
+    for m, own in OWN.items():
+        v = mo.get('visibility', {}).get(m)
+        if m in EXTRA: v = v or [False]
+        if m in SWAP: v = np.asarray(out[at[SWAP[m]]][0])[:, 0] < .5
+        if v is None or not len(v) or all(v) or m not in EXTRA and not any(idle['visibility'].get(m) or [1]): continue
+        v = np.array([bool(v[min(i, len(v) - 1)]) for i in range(n)])[:, None]
+        for i in own: s, q, t = out[i]; out[i] = (np.where(v, s, 1e-3), q, t)
+    return out
+RIBBONS = {245} # Suicune
+def sway(out, mo): # ribbons that stand still in the motion, the game moves them itself: a wave runs along them, the same at the start and at the end of each motion
+    n = mo['frames'] + 1; t = 2 * np.pi * max(1, round(mo['frames'] / 60)) * np.arange(n) / max(mo['frames'], 1)
+    for i, b in enumerate(bones):
+        if not re.fullmatch('[LR]Tail[0-9]+', b['name']): continue
+        s, q, p = out[i]; q = np.asarray(q, float)
+        if len(q) > 1 and abs(q - q[:1]).max() > 1e-4: continue
+        j = int(b['name'][5:]); w = np.radians(1.5 + 2.5 * min(1, j / 8)) * np.sin(t - .45 * j - (b['name'][0] == 'R')); v = .5 * w * np.cos(j * .1); h = np.stack([np.zeros(n), np.sin(v / 2), np.sin(w / 2), np.sqrt(1 - np.sin(v / 2) ** 2 - np.sin(w / 2) ** 2)], 1)
+        a = np.broadcast_to(q, (n, 4)) / np.linalg.norm(q[0]); x, y, z, o = a.T; X, Y, Z, O = h.T
+        out[i] = (s, np.stack([o * X + x * O + y * Z - z * Y, o * Y - x * Z + y * O + z * X, o * Z + x * Y - y * X + z * O, o * O - x * X - y * Y - z * Z], 1), p)
+    return out
+def sample_all(mo):
     n = mo['frames'] + 1; frames = list(range(n)); out = []
     for i, b in enumerate(bones):
         m = mo['bones'].get(b['name']); s0, q0, t0 = rest[i]
+        if not m and number in RIBBONS and idle['bones'].get(b['name']): # the game moves them itself; here they move as while it waits
+            at_idle = np.round(np.linspace(0, idle['frames'], n)).astype(int); m = tuple(None if x is None else np.asarray(x)[at_idle] for x in idle['bones'][b['name']])
+        if tag == 1306 and mo is bank(6)[3] and re.search('(?i)arm|hand|finger|ring', b['name']) and idle['bones'].get(b['name']): # Hoopa's hands go through its rings when it runs; here they float along as while it waits
+            at_idle = np.round(np.linspace(0, idle['frames'], n)).astype(int); m = tuple(None if x is None else np.asarray(x)[at_idle] for x in idle['bones'][b['name']])
         if m and SHIELD: # samples already
             s, q, t = (np.tile(d, (n, 1)) if x is None else x for x, d in zip(m, rest[i])); t = t * UNIT if m[2] is not None else t; q = q.copy()
             for k in range(1, n):
@@ -243,12 +303,41 @@ def on_the_spot(sm, boxes):
     if far < .08: return sm, boxes, far
     n = len(boxes); shift = np.linspace(0, 1, n)[:, None] * way; print('  stays in its place now: it went %.2f of its length' % far)
     return [(s, q, t - shift if parent[i] < 0 else t) for i, (s, q, t) in enumerate(sm)], boxes - np.c_[shift, shift], far
+RUNS = {l.split()[0]: l.split()[1] for l in open(HERE + '/runs.txt') if l.strip() and l[0] != '#'}
+RISE = {l.split()[0]: float(l.split()[2]) for l in open(HERE + '/runs.txt') if len(l.split()) == 3 and l[0] != '#'}
+def middle(sm, count):
+    y = []
+    for k in range(0, count, max(1, count // 12)):
+        M = np.stack([w @ inv for w, inv in zip(pose([(s[k], q[k], t[k]) for s, q, t in sm]), inverse)]); y.append(np.einsum('vb,bj,vj->v', W, M[:, 1], homogeneous).mean())
+    return float(np.mean(y))
 def off_the_ground(sm, boxes):
     """Those that float or fly run around zero in the newer games, which lift them by themselves: here half of them would be in the ground"""
-    idle, _ = motion('wait'); size = sample(idle); size = boxes_of(size, 1)[0]; tall = size[4] - min(size[1], 0); lowest = boxes[:, 1].min()
-    if number == 88 or lowest > -.08 * tall or lowest > size[1] - .08 * tall: return sm, boxes # Grimer's mud
-    lift = max(size[1], .03 * tall) - lowest; print('  flies: lifted by %.2f of its height' % (lift / tall)); up = np.array([0, lift, 0])
+    idle, _ = motion('wait'); size = sample(idle); size = boxes_of(size, 1)[0]; size = size + HOVER * np.array([0, 1, 0, 0, 1, 0]); tall = size[4] - min(size[1], 0); lowest = boxes[:, 1].min()
+    way = RUNS.get('%d_%d' % (tag, pair_no))
+    if way == 'stay': return sm, boxes
+    if way == 'near': up = np.array([0, RISE.get('%d_%d' % (tag, pair_no), .12) * tall - lowest, 0]); return [(s, q, t + up if parent[i] < 0 else t) for i, (s, q, t) in enumerate(sm)], boxes + np.r_[up, up] # a flyer that waits on the ground
+    if way == 'level': # its body as high as while it waits
+        rest_sm = sample(idle); n = idle['frames'] + 1; up = middle(rest_sm, n) + HOVER - middle(sm, len(boxes)) - (boxes[0, 1] - boxes_of(sm, 1)[0, 1]); up = np.array([0, max(up, .01 * tall - lowest), 0]); return [(s, q, t + up if parent[i] < 0 else t) for i, (s, q, t) in enumerate(sm)], boxes + np.r_[up, up]
+    if not (SHIELD and AIR_RUN) and (number == 88 or lowest > -.08 * tall or lowest > size[1] - .08 * tall): return sm, boxes # Grimer's mud
+    lift = max(size[1], (.12 if SHIELD and AIR_RUN else .03) * tall) - lowest; print('  flies: lifted by %.2f of its height' % (lift / tall)); up = np.array([0, lift, 0])
     return [(s, q, t + up if parent[i] < 0 else t) for i, (s, q, t) in enumerate(sm)], boxes + np.r_[up, up]
+HOVER = 0.0; HANGING = os.path.exists(HERE + '/HANGING') # off since 2026-12-27 by the user's wish: it also lifted those whose idle motion stands on its feet (Murkrow), all have to be looked at one by one; `touch HANGING` turns it on
+STANDS = {'402_0', '402_1', '487_0', '150_0', '386_0', '386_1', '386_2', '386_3', '644_0', '1307_0', '741_0', '1308_0', '1309_0', '1310_0'} # Kricketune, Giratina, Mewtwo, Deoxys, Zekrom, Decidueye of Hisui and Oricorio stand on the ground, whatever the settings of Violet and Z-A say
+if HANGING and SHIELD and not (os.path.exists(HERE + '/MEASURE')): # those that hang in the air: the games of the Switch lift them by a height of their own settings, their motions stay on the ground
+    import fb; from hovers import height as hover_height
+    metres = hover_height(sh) if (ZA or GEN9) and '%d_%d' % (tag, pair_no) not in STANDS else 0; HOVER = metres * 100 * UNIT
+    if not metres and '%d_%d' % (tag, pair_no) in (kept := json.load(open(HERE + '/hover.json'))): idle_boxes = boxes_of(sample(motion('wait')[0]), motion('wait')[0]['frames'] + 1); idle_box = np.r_[idle_boxes.min(0)[:3], idle_boxes.max(0)[3:]]; HOVER = kept['%d_%d' % (tag, pair_no)] * (idle_box[4] - idle_box[1])
+    if HOVER: print('hangs in the air: %.2f, by %s' % (HOVER, 'its settings' if metres else 'the motions of Ultra Sun'))
+MORE = {l.split()[0]: float(l.split()[2]) * 100 * UNIT for l in open(HERE + '/lifts.txt') if len(l.split()) > 2 and l[0] != '#'}.get('%d_%d' % (tag, pair_no), 0)
+LIFT = {l.split()[0]: float(l.split()[1]) for l in open(HERE + '/lifts.txt') if l.strip() and l[0] != '#'}.get('%d_%d' % (tag, pair_no), 0)
+if MORE and not LIFT: HOVER = MORE # claws in the ground
+elif LIFT or SHIELD and AIR: # the height of the game's own settings, at least so high that nothing touches the ground while it waits
+    air_box = boxes_of(sample(motion('wait')[0]), motion('wait')[0]['frames'] + 1); HOVER = max(min((hover_height(sh) if (ZA or GEN9) and not 0 < LIFT < .1 else 0) * 100 * UNIT, 2 * (air_box[:, 4] - air_box[:, 1]).mean() if LIFT else 1e9), min(.08, LIFT or 1) * (air_box[:, 4].max() - air_box[:, 1].min()) - air_box[:, 1].min(), min(LIFT * (air_box[:, 4] - air_box[:, 1]).mean(), 100 * UNIT) - np.median(air_box[:, 1]) if LIFT else 0) + MORE; print('flies: %.2f above the ground' % HOVER)
+def in_the_air(sm, boxes, faints):
+    n = len(boxes); up = np.full(n, HOVER)
+    if (LIFT or SHIELD and AIR) and faints: up = HOVER + (-boxes[-1][1] - HOVER) * np.clip((np.arange(n) / max(n - 1, 1) - .15) / .4, 0, 1) ** 2; faints = False # what it falls ends on the ground
+    if faints and boxes[-1][1] > -.5 * HOVER: up = HOVER * (1 - np.clip((np.arange(n) / max(n - 1, 1) - .15) / .4, 0, 1) ** 2) # it falls to the ground
+    y = np.c_[np.zeros(n), up, np.zeros(n)]; return [(s, q, t + y if parent[i] < 0 else t) for i, (s, q, t) in enumerate(sm)], boxes + np.c_[y, y]
 if os.path.exists(HERE + '/MEASURE'):
     for kind in ('run', 'wait'):
         mo, key = motion(kind); sm = sample(mo); n = mo['frames'] + 1; ends = [(s[[0, -1]], q[[0, -1]], t[[0, -1]]) for s, q, t in sm]; print('WAY', number, kind, key, '%.3f' % on_the_spot(ends, boxes_of(ends, 2))[2])
@@ -260,13 +349,29 @@ for a in old['anims']:
     mo, key = motion(kind)
     if key not in sampled:
         sm = sample(mo); boxes = boxes_of(sm, mo['frames'] + 1)
+        if HOVER: sm, boxes = in_the_air(sm, boxes, key == (4, 17))
         if key == (6, 3): sm, boxes, _ = on_the_spot(sm, boxes); sm, boxes = off_the_ground(sm, boxes)
         sampled[key] = (sm, boxes)
     animations.append((a, mo, key)); box_keys.append(sampled[key][1])
-    print(f"  {kind:10} <- bank {key[0]} motion {key[1]}, {mo['frames']} frames, height {sampled[key][1][:,4].max():.1f}")
+    print(f"  {kind:10} <- bank {key[0]} motion {key[1]}, {mo['frames']} frames, height {sampled[key][1][:,4].max():.1f}, lowest {sampled[key][1][:,1].min():.1f} to {sampled[key][1][:,1].max():.1f}")
 wait_box = next(b for b, a in zip(box_keys, animations) if a[1])
 low, high = wait_box.min(0)[:3], wait_box.max(0)[3:]
+# Violet and Z-A close the eyes with bones, in a motion of its own: {bone: (as it waits, shut)}, for the game's own winking
+LIDS = {}; eye = None
+if SHIELD and (ZA or GEN9) and (eye := next(filter(None, (sh.p.motion(d + '8000_eye01') for d in '021')), None)): # 2 and 1: of those that fly and swim
+    waits = sample(motion('wait')[0]); shut = sample(eye); turn = lambda a, b: 2 * np.arccos(np.clip(abs((a * b).sum(-1)) / np.linalg.norm(a, axis=-1) / np.linalg.norm(b, axis=-1), 0, 1))
+    lids = '(?i)eyelid' if any('yelid' in b['name'] for b in bones) else '(?i)eye(brow|ball)' # Drampa, Melmetal and Mega Rayquaza have others
+    far = {i: turn(q, q[0]) + 4 * np.abs(s - s[0]).max(1) + np.abs(t - t[0]).max(1) / max(1e-6, .02 * high[1]) for i, (s, q, t) in enumerate(shut) if re.search(lids, bones[i]['name'])}
+    if far and sum(far.values()).max() > .05:
+        at_shut = int(sum(far.values()).argmax())
+        for i, f in far.items():
+            if f[at_shut] > .01: a, b = ([x[min(k, len(x) - 1)] for x in m] for m, k in ((waits[i], 0), (shut[i], at_shut))); b[1] = b[1] * (1 if a[1] @ b[1] >= 0 else -1); LIDS[i] = (a, b)
+        print('  winks with', len(LIDS), 'bones')
 
+have = {a['name'].split('|')[-1] for a, *_ in animations}
+if number > 493 and (LIDS or (any(sh.sheet(n, eye) is not None or len(getattr(sh, 'lids', {}).get(n, ())) > 1 for n in materials) if GEN9 or ZA else any('Eye' in n for n in materials))): # the stand-in may not wink: behind the others, newmons.py enters their numbers in the table
+    for x in ('tx_wink', 'tx_sleep', 'tx_wakeup'):
+        if x not in have: animations.append((dict(old['anims'][0], name=x), None, None)); box_keys.append(None); print('  adds', x)
 changing = None
 if not SHIELD and not ZA and slot.get('shiny_constants'):
     import tevnp
@@ -276,6 +381,9 @@ def build(shiny):
     f = File(); f.room(0x40); f.add(b'\0' * 32); shift = {(a, k): np.array(by) for a, k, by in slot.get('shiny_constants') or ()} if shiny else {}
     # textures
     tex = sh.pictures(shiny) if SHIELD else {t['name']: np.frombuffer(bytes(t['rgba']), np.uint8).reshape(t['height'], t['width'], 4).copy() for t in map(gftexture.read_gftexture, slot['shiny_tex_pc' if shiny else 'normal_tex_pc']) if t}
+    if number == 805 and not SHIELD: # Stakataka: the light in the gaps is a picture of its own
+        e, l, k = (tex['pm0884_00_%s.tga' % x] for x in ('Eye1', 'EyeInc', 'EyeIncMask')); h, w = l.shape[:2]; fit = lambda x: x[(np.arange(h) * x.shape[0] // h)[:, None], np.arange(w) * x.shape[1] // w].astype(float); c = fit(e); m = fit(k)[..., :1] / 255; c[..., :3] = c[..., :3] * (1 - m) + np.clip(fit(l)[..., :3] * 1.35, 0, 255) * m; tex['pm0884_00_Eye1.tga'] = c.round().astype(np.uint8)
+    if number == 584 and not SHIELD: e = tex['pm0584_00_Eye1.tga']; h, w = (x // 2 for x in e.shape[:2]); e[h + h // 2:, w:] = e[h + h // 2:, :w] # its attack passes the unused red square
     tex.setdefault('', np.full((8, 8, 4), (215, 215, 215, 110), np.uint8)) # smoke without a picture
     if SATURATION != 1: # the 3DS adds colour in its shaders
         for n in {m['tex_coords'][0]['name'] for k, m in materials.items() if not k.startswith('Fire') and m['tex_coords']}:
@@ -319,7 +427,9 @@ def build(shiny):
             m = dict(look[n], blend_enabled=True, tex_coords=[dict(name=parts, wrap_u=2, wrap_v=2)])
         elif n in ball:
             t = tex[look[n]['tex_coords'][0]['name']][..., :3]; q = where_ball[n]; k = t[((1 - q[:, 1] % 1) * t.shape[0]).astype(int) % t.shape[0], (q[:, 0] % 1 * t.shape[1]).astype(int) % t.shape[1]].astype(float); k = k[k.sum(1) >= np.median(k.sum(1))].mean(0)
-            e = tex[ball[n]].copy(); e[..., :3] = e[..., :3] * k / 255; e[..., 3] = 255; m = dict(look[n], tex_coords=[dict(name='ball ' + n, wrap_u=0, wrap_v=0)]); tex['ball ' + n] = e
+            e = tex[ball[n]].copy(); e[..., :3] = np.clip((e[..., :3].mean(2, keepdims=True).astype(float) - 95) * 8, 12, 236) if number in (46, 347) else e[..., :3]; e[..., :3] = e[..., :3] * k / 255; e[..., 3] = 255; m = dict(look[n], tex_coords=[dict(name='ball ' + n, wrap_u=0, wrap_v=0)]); tex['ball ' + n] = e
+        elif number == 378 and n.startswith('BodyC'): # Regice's eyes glow by themselves
+            m = look[n]; tc = dict(m['tex_coords'][0]); e = tex[tc['name']].copy(); k = tex[m['tex_coords'][1]['name']][..., :1] / 255.; e[..., :3] = e[..., :3] * (1 - k) + np.array((255, 214, 50)) * k; tc['name'] = 'glow ' + n; tex[tc['name']] = e; m = dict(m, tex_coords=[tc])
         elif n in adds: # light that is added: its brightness becomes the cover
             m = look[n]; tc = dict(m['tex_coords'][0]); e = tex[tc['name']].astype(float); a = e[..., :3].max(2); e[..., :3] *= 255 / np.maximum(a, 1)[..., None]; e[..., 3] = a * .85; tc['name'] = 'add ' + n; m = dict(m, tex_coords=[tc]); tex[tc['name']] = e.clip(0, 255).astype(np.uint8)
         elif n in wings:
@@ -334,19 +444,30 @@ def build(shiny):
         uv = f.add(bytes.fromhex('01040005') + struct.pack('>5f', 0, 0, 0, 1, 1)); stage = f.add(bytes.fromhex('0000ffff00000000')); keys = 0
         if 'Eye' in n:
             sc, tr = cell(n, idle, 0); L = []
+            grid = 1 if not (GEN9 or ZA) or len(getattr(sh, 'lids', {}).get(n, ())) > 1 else np.array(sc)
             def moves(length, times, cells):
                 d = np.array([(-sc[0] * (c[0] - tr[0]), sc[1] * (c[1] - tr[1])) for c in cells])
                 return [(20, 1, 0, 0, track(f, times, d[:, :1], length, 0, 1, True)), (20, 2, 0, 0, track(f, times, d[:, 1:], length, 0, 1, True))]
+            lids = getattr(sh, 'lids', {}).get(n, ()) if SHIELD else ()
             SHUT, HALF = (tr, tr) if GEN9 or ZA else (tr + (0, .5), tr + (0, .25)) # from 891 on the lids are bones
+            if len(lids) > 1: # but for those whose lids are pictures: the positions with the lids closest together
+                gap = np.maximum(0, lids[:, 5]) + np.maximum(0, -lids[:, 10]); shut = int(gap.argmin()); half = int(np.abs(gap - (gap[0] + gap[shut]) / 2).argmin()); SHUT, HALF = (tr + (0, shut), tr + (0, half)) if gap[shut] < .06 and gap[shut] < gap[0] - .03 else (tr, tr)
+            sheet = sh.sheet(n, eye) if GEN9 or ZA else None
+            if sheet is not None: # drawings beside and below each other: the blink of the source game says which are half and shut
+                new = [x for i, x in enumerate(map(tuple, np.round(sheet * 4) / 4)) if x != tuple(np.round(sheet[0] * 4) / 4)]; new = list(dict.fromkeys(new)); there = lambda x: np.array((-x[0] / sc[0], x[1] / sc[1]))
+                if new: HALF, SHUT = there(new[0]), there(new[-1])
+                if new and np.abs(SHUT - tr).max() < .01: HALF = SHUT # it waits with its eyes shut
+                print('  eyes of', n, 'half and shut at', new[:1] + new[-1:])
             for k, (a, mo, _) in enumerate(animations):
                 kind = a['name'].split('|')[-1]
                 if mo:
                     c = [cell(n, mo, x)[1] for x in range(mo['frames'] + 1)]; keep = [0] + [x for x in range(1, len(c)) if np.abs(c[x] - c[x - 1]).max() > .1]
-                    snap = lambda v: tr + np.round((v - tr) * (2, 4)) / (2, 4)
+                    snap = lambda v: tr + np.round((v - tr) * (2, 4) * grid) / (2, 4) / grid
                     L.append((k, mo['frames'] / FPS, moves(mo['frames'] / FPS, [x / FPS for x in keep], [snap(c[x]) for x in keep])))
                 elif kind == 'tx_wink': L.append((k, .2, moves(.2, [0, .05, .15], [HALF, SHUT, tr])))
                 elif kind == 'tx_sleep': L.append((k, .2, moves(.2, [0, .1], [HALF, SHUT])))
                 else: L.append((k, .2, moves(.2, [0, .1], [HALF, tr])))
+            if len(lids) > 1: print('  lids of', n, len(lids), 'gap', gap.round(2), 'shut', shut, 'half', half, [(k, animations[k][0]['name'].split('|')[-1], len(animations[k][1]['places']) if animations[k][1] else None, len(L[j][2])) for j, (k, _, _) in enumerate(L)])
             keys = keyframes(f, L)
         more = b''
         if n in baked: # picture 1: the colours along the flame; picture 2: the flicker
@@ -380,7 +501,8 @@ def build(shiny):
     w = f.pack('H2xIH2xIIH2xI', len(singles), half([(c, j(b)) for c, b in singles]), len(pairs), half([(c, j(a), j(b)) for c, a, b in pairs]), half([(x,) for x in pair_w]), len(extra), half([(i, j(a), j(b) if b != 0xFFFF else b, x, y) for i, a, b, x, y in extra]))
     boxes = b''.join(struct.pack('>HBBI', len(b if b is not None else wait_box), 30, 0, f.add((b if b is not None else wait_box).astype('>f4').tobytes())) for b in box_keys)
     box = f.pack('6fH2xI', *low, *high, len(box_keys), f.add(boxes)); nxt = 0
-    for n in sorted(tris, key=lambda n: (materials[n]['blend_enabled'] or n in baked, materials[n]['render_layer'], materials[n]['render_priority']), reverse=True):
+    backwards = sorted(tris, key=lambda n: (materials[n]['blend_enabled'] or n in baked, materials[n]['render_layer'], materials[n]['render_priority']), reverse=True); drawn = backwards[::-1]
+    for n in backwards:
         dl = bytearray(); T = tris[n]; count = 0
         for k in range(0, len(T), 20000):
             part = T[k:k + 20000]; dl += struct.pack('>BH', 0x90, 3 * len(part)); count += 1
@@ -401,12 +523,16 @@ def build(shiny):
     same = number == stand_in and not own_form; before = next((n['_1c'] for l, n in special.items() if l == 'ct_all' and n['_1c']), 6); ratio = 1.0 if same else RADIUS['ct_all'] / before
     add(0, None, 0, name); add(ORIGIN, 0, 0, 'origin'); add(CENTER, ORIGIN, 0, 'center')
     for i, b in enumerate(bones):
-        L = []
+        L = []; sized = any(np.abs(sampled[key][0][i][0] - rest[i][0]).max() > .002 for _, mo, key in animations if mo) # the game keeps the size of the motion before where one says nothing
         for k, (a, mo, key) in enumerate(animations):
-            if not mo: continue
+            if not mo:
+                if i in LIDS: # shut and open again, stays shut, opens
+                    when, way = {'tx_wink': ((0, .06, .12, .2), (0, 1, 1, 0)), 'tx_sleep': ((0, .1, .2), (0, 1, 1)), 'tx_wakeup': ((0, .1, .2), (1, 0, 0))}[a['name'].split('|')[-1].replace('weakup', 'wakeup')]
+                    L.append((k, .2, [(kind, 0, 0, form, track(f, when, np.array([LIDS[i][w][part] for w in way]), .2, 0, words)) for kind, form, part, words in ((0, 0, 2, 3), (1, 2, 1, 4), (2, 0, 0, 3))]))
+                continue
             s, q, t = sampled[key][0][i]; times = np.arange(len(s)) / FPS; length = mo['frames'] / FPS; ch = []
             for kind, v, tol, r0 in ((0, t, .004, rest[i][2]), (2, s, .002, rest[i][0])):
-                if np.abs(v - r0).max() > tol or kind == 0: ch.append((kind, 0, 0, 0, track(f, times, v, length, tol, 3)))
+                if np.abs(v - r0).max() > tol or kind == 0 or sized: ch.append((kind, 0, 0, 0, track(f, times, v, length, tol, 3)))
             ch.insert(1, (1, 0, 0, 2, track(f, times, q, length, .0008, 4))); L.append((k, length, ch))
         s, q, t = rest[i]; m = inverse[i]
         add(ids[i], ids[parent[i]] if parent[i] >= 0 else CENTER, 2, b['name'], t, to_euler(matrix(q)), s, keyframes(f, L), 0.0, struct.pack('>I3fI12fI', 8 if compensate[i] else 0, 0, 0, 0, 0, *m[:3].ravel(), 0))
@@ -438,13 +564,14 @@ def build(shiny):
         if p is not None: f.put(nodes[p] + 0x24, 'I', nodes[c[0]])
         for a, b in zip(c, c[1:]): f.put(nodes[a] + 0x28, 'I', nodes[b])
     # animations and the lists at the start
-    eye_ids = [i for i, n in enumerate(tris) if 'Eye' in n]; fire_ids = [i for i, n in enumerate(tris) if n in baked]; rows = b''
+    eye_ids = [i for i, n in enumerate(drawn) if 'Eye' in n]; fire_ids = [i for i, n in enumerate(drawn) if n in baked]; rows = b'' # numbers of the meshes in the order of the file, which is that of drawing
     for a, mo, key in animations:
         if mo:
             L = mo['frames'] / FPS; marks = (0.0, L) if key[0] != 4 or key[1] not in (8, 9, 12) else (round(L * .45, 3), round(L * .7, 3)); loop = a['b'][0]
         else: L = .2; marks = (0.0, L); loop = 0
         ids_now = eye_ids + fire_ids if mo else eye_ids; lst = half([(x,) for x in ids_now]) if ids_now else 0
-        rows += struct.pack('>I3fIIHHIIHH4BI', f.name(a['name'].split('|')[-1]), *marks, L, 0, lst, 0, len(ids_now) if lst else 0, 0, 0, 0, 0, loop, 1 if mo else 0, 1, 0, 0)
+        moved = [ids[i] for i in sorted(LIDS)] if not mo else [] # only these bones, the others go on
+        rows += struct.pack('>I3fIIHHIIHH4BI', f.name(a['name'].split('|')[-1]), *marks, L, half([(x,) for x in moved]), lst, len(moved), len(ids_now) if lst else 0, 0, 0, 0, 0, loop, 1 if mo or moved else 0, 1, 0, 0)
     obj = f.pack('I4H4I', f.name(name), 0, total, len(animations), 0, f.add(rows), nodes[0], 0, 0)
     L = lambda v: f.pack('%dI' % len(v), *v) if v else 0
     f.d[:8] = bytes.fromhex('0100000400000000'); tl = sorted(set(made.values()))

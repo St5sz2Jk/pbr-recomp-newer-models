@@ -4,7 +4,7 @@
   GAME.3ds     Pokemon Ultra Sun, decrypted
   PBR_RECOMP   the folder of pbr-recomp, with your disc unpacked in disc/files
 Options: --jobs N (default: one for each two processors), --only 25,133 (these Pokemon and nothing else)"""
-import argparse, os, subprocess, sys, time
+import shutil, argparse, os, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__)); OUT = os.path.join(HERE, 'out'); MOD = 'Current Pokemon, newer models'
 SPINDA = 327 # its spots are drawn by the game, so it keeps the model of the disc
@@ -41,7 +41,7 @@ def main():
         done[0] += 1; print('\r%d of %d models' % (done[0], len(jobs)), end='', flush=True)
     def pack(n):
         if not run('pack%d.txt' % n, 'pack.py', n): failed.append('pack%d' % n); return
-        os.replace(os.path.join(OUT, 'pkx_%03d.fsys' % n), os.path.join(files, 'pkx_%03d.fsys' % n)) # replaced, not written in place
+        to = os.path.join(files, 'pkx_%03d.fsys' % n); shutil.move(os.path.join(OUT, 'pkx_%03d.fsys' % n), to + '.new'); os.replace(to + '.new', to) # replaced, not written in place; the port may be on another drive
     jobs = [(n, k) for n in numbers for k in range(models(n))]
     with ThreadPoolExecutor(a.jobs) as pool: list(pool.map(convert, jobs)); list(pool.map(pack, numbers))
     with open(os.path.join(HERE, 'mod.ini'), encoding='utf-8') as f, open(os.path.join(files, '..', 'mod.ini'), 'w', encoding='utf-8') as t: t.write(f.read())

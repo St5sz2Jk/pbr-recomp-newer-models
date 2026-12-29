@@ -1,0 +1,10 @@
+# KEY level: the body is as high when it runs as when it waits. KEY near [SHARE]: just above the ground, or so much of its height. KEY stay: its run is not lifted off the ground
+22_0 level
+351_0 level
+351_1 level
+351_2 level
+351_3 level
+412_0 level
+412_1 level
+412_2 level
+276_0 near 0.6
