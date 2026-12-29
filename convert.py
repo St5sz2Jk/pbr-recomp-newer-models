@@ -132,6 +132,10 @@ for _, s in subs: # an eye that draws its iris itself (Watchog, Bronzor, Unown):
         dummy = dict(tc[0], name='DummyTex.tga'); own['own ' + n] = dict(s, name='own ' + n); materials['own ' + n] = dict(m, name='own ' + n, tex_coords=[tc[0], dummy, tc[2]])
         m['tex_coords'] = [tc[1], dummy, tc[2]]; m['unit'] = 1; print('iris of its own', n)
 iris = {**own, **iris}
+if tag == 92 and not SHIELD: # Gastly: wisps in place of a ball
+    import gas
+    core = next(x for x in subs if x[1]['name'] == 'FireCoreA'); subs = [x for x in subs if not x[1]['name'].startswith(('FireCore', 'FireGeom'))]
+    for s in gas.layers(core[1]): subs.append((core[0], s)); materials[s['name']] = dict(materials['FireGeomA'], name=s['name'], tex_coords=[dict(materials['FireGeomA']['tex_coords'][0], name='gas %d' % s['gas'], scale=(1.0, 1.0), translation=(0.0, 0.0))]); shader[s['name']] = shader['FireGeomA']
 flames = {}
 for _, s in subs: # FireSten holds the colours, FireCore and FireGeom the outline: baked into one picture for the latter
     if s['name'].startswith('Fire') and not s['name'].startswith('FireSten'):
@@ -160,6 +164,7 @@ def speed(material, unit):
     return out
 def bake(s):
     """the mesh's coordinates in the outline, and how far along the flame they are"""
+    if 'gas' in s: baked[s['name']] = (flames[s['name']][0]['name'], (0, -.30 - .06 * s['gas'])); return np.array(s['uv0']), np.array(s['uv0'])
     tc = next((t for t in materials[s['name']]['tex_coords'][:2] if 'Dummy' not in t['name']), dict(scale=(1, 1), translation=(0, 0), unit=0))
     u = np.array([x[:2] for x in s['uv0']]) * tc['scale'] - np.array(tc['scale']) * tc['translation']; P1 = np.array([p[:3] for p in s['positions']])
     lo, span = u.min(0), np.maximum(np.ptp(u, 0), 1e-3); there = (u - lo) / span; col = None
@@ -190,7 +195,7 @@ def flame(n, tex, shift):
         if b.any(): flick = tex[noise['name']].copy(); flick[..., 1] = flick[..., 2] = flick[..., 0]; flick[..., 3] = 255
     else: body[..., :3] = (1, .55, .1)
     if smoky(col): b = np.zeros(3)
-    body[..., 3] = ((1 - .35 * H) * .4 if 'ghos' in shader[n] else .55 * np.clip((1 - H) * 2.5, 0, 1) if smoky(col) else 1 - .35 * H)[:, None]; out = np.full(shape.shape + (4,), 255.); out[..., 3] = shape * 255
+    body[..., 3] = (gas.cover(int(n[-1]), H) if tag == 92 and n.startswith('FireGeomL') else (1 - .35 * H) * .4 if 'ghos' in shader[n] else .55 * np.clip((1 - H) * 2.5, 0, 1) if smoky(col) else 1 - .35 * H)[:, None]; out = np.full(shape.shape + (4,), 255.); out[..., 3] = shape * 255
     return out.round().astype(np.uint8), (body * 255).round().astype(np.uint8), flick, b
 def shared(n): # materials that would come out the same are one: every mesh costs an upload of the whole body
     m = materials[n]; tc = m['tex_coords'][0]; return like.setdefault((tc['name'], tc['wrap_u'], tc['wrap_v'], bool(m['blend_enabled']), 'Eye' in n, n if n in adds or n in ball or n in wings or n in late or n in shell else 0), n)
@@ -334,14 +339,18 @@ if MORE and not LIFT: HOVER = MORE # claws in the ground
 elif LIFT or SHIELD and AIR: # the height of the game's own settings, at least so high that nothing touches the ground while it waits
     air_box = boxes_of(sample(motion('wait')[0]), motion('wait')[0]['frames'] + 1); HOVER = max(min((hover_height(sh) if (ZA or GEN9) and not 0 < LIFT < .1 else 0) * 100 * UNIT, 2 * (air_box[:, 4] - air_box[:, 1]).mean() if LIFT else 1e9), min(.08, LIFT or 1) * (air_box[:, 4].max() - air_box[:, 1].min()) - air_box[:, 1].min(), min(LIFT * (air_box[:, 4] - air_box[:, 1]).mean(), 100 * UNIT) - np.median(air_box[:, 1]) if LIFT else 0) + MORE; print('flies: %.2f above the ground' % HOVER)
 def in_the_air(sm, boxes, faints):
-    n = len(boxes); up = np.full(n, HOVER)
+    n = len(boxes); fell = faints; up = np.full(n, HOVER)
     if (LIFT or SHIELD and AIR) and faints: up = HOVER + (-boxes[-1][1] - HOVER) * np.clip((np.arange(n) / max(n - 1, 1) - .15) / .4, 0, 1) ** 2; faints = False # what it falls ends on the ground
     if faints and boxes[-1][1] > -.5 * HOVER: up = HOVER * (1 - np.clip((np.arange(n) / max(n - 1, 1) - .15) / .4, 0, 1) ** 2) # it falls to the ground
+    if not fell: # an attack that dives through the ground is lifted for as long as it would, softly
+        deep = np.maximum(0, .01 * np.median(boxes[:, 4] - boxes[:, 1]) - boxes[:, 1] - up)
+        if deep.max() > 0: wide = np.array([deep[max(0, i - 6):i + 7].max() for i in range(n)]); k = np.hanning(9)[1:-1]; soft = np.convolve(np.pad(wide, 3, 'edge'), k / k.sum(), 'valid'); up = up + np.maximum(soft, deep); print('  lifted by up to %.1f where it would go through the ground' % deep.max())
     y = np.c_[np.zeros(n), up, np.zeros(n)]; return [(s, q, t + y if parent[i] < 0 else t) for i, (s, q, t) in enumerate(sm)], boxes + np.c_[y, y]
 if os.path.exists(HERE + '/MEASURE'):
     for kind in ('run', 'wait'):
         mo, key = motion(kind); sm = sample(mo); n = mo['frames'] + 1; ends = [(s[[0, -1]], q[[0, -1]], t[[0, -1]]) for s, q, t in sm]; print('WAY', number, kind, key, '%.3f' % on_the_spot(ends, boxes_of(ends, 2))[2])
     sys.exit()
+wait_box = boxes_of(sample(motion('wait')[0]), motion('wait')[0]['frames'] + 1); low_wait = wait_box[:, 1].min() - .02 * (wait_box[:, 4].max() - wait_box[:, 1].min())
 animations, box_keys, sampled = [], [], {}
 for a in old['anims']:
     kind = a['name'].split('|')[-1]
@@ -350,6 +359,7 @@ for a in old['anims']:
     if key not in sampled:
         sm = sample(mo); boxes = boxes_of(sm, mo['frames'] + 1)
         if HOVER: sm, boxes = in_the_air(sm, boxes, key == (4, 17))
+        elif key[0] == 4 and key != (4, 17) and low_wait > 0: sm, boxes = in_the_air(sm, boxes, False) # its motions are in the air already
         if key == (6, 3): sm, boxes, _ = on_the_spot(sm, boxes); sm, boxes = off_the_ground(sm, boxes)
         sampled[key] = (sm, boxes)
     animations.append((a, mo, key)); box_keys.append(sampled[key][1])
@@ -384,6 +394,7 @@ def build(shiny):
     if number == 805 and not SHIELD: # Stakataka: the light in the gaps is a picture of its own
         e, l, k = (tex['pm0884_00_%s.tga' % x] for x in ('Eye1', 'EyeInc', 'EyeIncMask')); h, w = l.shape[:2]; fit = lambda x: x[(np.arange(h) * x.shape[0] // h)[:, None], np.arange(w) * x.shape[1] // w].astype(float); c = fit(e); m = fit(k)[..., :1] / 255; c[..., :3] = c[..., :3] * (1 - m) + np.clip(fit(l)[..., :3] * 1.35, 0, 255) * m; tex['pm0884_00_Eye1.tga'] = c.round().astype(np.uint8)
     if number == 584 and not SHIELD: e = tex['pm0584_00_Eye1.tga']; h, w = (x // 2 for x in e.shape[:2]); e[h + h // 2:, w:] = e[h + h // 2:, :w] # its attack passes the unused red square
+    if tag == 92 and not SHIELD: tex.update({'gas %d' % k: gas.picture(k) for k in range(len(gas.LAYERS))})
     tex.setdefault('', np.full((8, 8, 4), (215, 215, 215, 110), np.uint8)) # smoke without a picture
     if SATURATION != 1: # the 3DS adds colour in its shaders
         for n in {m['tex_coords'][0]['name'] for k, m in materials.items() if not k.startswith('Fire') and m['tex_coords']}:
