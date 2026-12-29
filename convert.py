@@ -274,7 +274,7 @@ def sample_all(mo):
     n = mo['frames'] + 1; frames = list(range(n)); out = []
     for i, b in enumerate(bones):
         m = mo['bones'].get(b['name']); s0, q0, t0 = rest[i]
-        if not m and number in RIBBONS and idle['bones'].get(b['name']): # the game moves them itself; here they move as while it waits
+        if not m and SHIELD and number in RIBBONS and idle['bones'].get(b['name']): # the game moves them itself; here they move as while it waits
             at_idle = np.round(np.linspace(0, idle['frames'], n)).astype(int); m = tuple(None if x is None else np.asarray(x)[at_idle] for x in idle['bones'][b['name']])
         if tag == 1306 and mo is bank(6)[3] and re.search('(?i)arm|hand|finger|ring', b['name']) and idle['bones'].get(b['name']): # Hoopa's hands go through its rings when it runs; here they float along as while it waits
             at_idle = np.round(np.linspace(0, idle['frames'], n)).astype(int); m = tuple(None if x is None else np.asarray(x)[at_idle] for x in idle['bones'][b['name']])
@@ -296,11 +296,14 @@ def sample_all(mo):
             if q[k] @ q[k - 1] < 0: q[k] = -q[k]
         out.append((s, q, t))
     return out
+NOCLIP = '%d_%d' % (tag, pair_no) in open(HERE + '/noclip.txt').read().split() # only these: many others are meant to be partly in the ground
 def boxes_of(sm, count):
     boxes = []
     for k in range(count):
         M = np.stack([w @ inv for w, inv in zip(pose([(s[k], q[k], t[k]) for s, q, t in sm]), inverse)])
-        p = np.einsum('vb,bij,vj->vi', W, M[:, :3], homogeneous); boxes.append(np.r_[p.min(0), p.max(0)])
+        p = np.einsum('vb,bij,vj->vi', W, M[:, :3], homogeneous)
+        if NOCLIP and (tiny := np.linalg.norm(M[:, :3, 0], axis=1) < .02).any() and (seen := W[:, tiny].sum(1) < .5).any(): p = p[seen] # hidden parts are dots somewhere, also under the ground
+        boxes.append(np.r_[p.min(0), p.max(0)])
     return np.array(boxes)
 def on_the_spot(sm, boxes):
     """Some run away from their place, Wooloo rolls: here the game itself moves them, so that a loop has to end where it began"""
@@ -342,8 +345,8 @@ def in_the_air(sm, boxes, faints):
     n = len(boxes); fell = faints; up = np.full(n, HOVER)
     if (LIFT or SHIELD and AIR) and faints: up = HOVER + (-boxes[-1][1] - HOVER) * np.clip((np.arange(n) / max(n - 1, 1) - .15) / .4, 0, 1) ** 2; faints = False # what it falls ends on the ground
     if faints and boxes[-1][1] > -.5 * HOVER: up = HOVER * (1 - np.clip((np.arange(n) / max(n - 1, 1) - .15) / .4, 0, 1) ** 2) # it falls to the ground
-    if not fell: # an attack that dives through the ground is lifted for as long as it would, softly
-        deep = np.maximum(0, .01 * np.median(boxes[:, 4] - boxes[:, 1]) - boxes[:, 1] - up)
+    if not fell and NOCLIP: # an attack that dives through the ground is lifted for as long as it would, softly
+        deep = np.maximum(0, (.01 if low_wait > 0 or HOVER else 0) * np.median(boxes[:, 4] - boxes[:, 1]) - boxes[:, 1] - up)
         if deep.max() > 0: wide = np.array([deep[max(0, i - 6):i + 7].max() for i in range(n)]); k = np.hanning(9)[1:-1]; soft = np.convolve(np.pad(wide, 3, 'edge'), k / k.sum(), 'valid'); up = up + np.maximum(soft, deep); print('  lifted by up to %.1f where it would go through the ground' % deep.max())
     y = np.c_[np.zeros(n), up, np.zeros(n)]; return [(s, q, t + y if parent[i] < 0 else t) for i, (s, q, t) in enumerate(sm)], boxes + np.c_[y, y]
 if os.path.exists(HERE + '/MEASURE'):
@@ -351,6 +354,7 @@ if os.path.exists(HERE + '/MEASURE'):
         mo, key = motion(kind); sm = sample(mo); n = mo['frames'] + 1; ends = [(s[[0, -1]], q[[0, -1]], t[[0, -1]]) for s, q, t in sm]; print('WAY', number, kind, key, '%.3f' % on_the_spot(ends, boxes_of(ends, 2))[2])
     sys.exit()
 wait_box = boxes_of(sample(motion('wait')[0]), motion('wait')[0]['frames'] + 1); low_wait = wait_box[:, 1].min() - .02 * (wait_box[:, 4].max() - wait_box[:, 1].min())
+if NOCLIP and not HOVER and np.median(wait_box[:, 1]) < 0: HOVER = -np.median(wait_box[:, 1]); print('stands %.2f higher' % HOVER)
 animations, box_keys, sampled = [], [], {}
 for a in old['anims']:
     kind = a['name'].split('|')[-1]
@@ -359,8 +363,9 @@ for a in old['anims']:
     if key not in sampled:
         sm = sample(mo); boxes = boxes_of(sm, mo['frames'] + 1)
         if HOVER: sm, boxes = in_the_air(sm, boxes, key == (4, 17))
-        elif key[0] == 4 and key != (4, 17) and low_wait > 0: sm, boxes = in_the_air(sm, boxes, False) # its motions are in the air already
+        elif NOCLIP and key != (4, 17) and key != (6, 3): sm, boxes = in_the_air(sm, boxes, False) # its motions are in the air already
         if key == (6, 3): sm, boxes, _ = on_the_spot(sm, boxes); sm, boxes = off_the_ground(sm, boxes)
+        if key == (6, 3) and NOCLIP and not HOVER: sm, boxes = in_the_air(sm, boxes, False)
         sampled[key] = (sm, boxes)
     animations.append((a, mo, key)); box_keys.append(sampled[key][1])
     print(f"  {kind:10} <- bank {key[0]} motion {key[1]}, {mo['frames']} frames, height {sampled[key][1][:,4].max():.1f}, lowest {sampled[key][1][:,1].min():.1f} to {sampled[key][1][:,1].max():.1f}")
