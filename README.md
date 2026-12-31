@@ -1,6 +1,6 @@
 # Newer models for pbr-recomp
 
-A mod for [pbr-recomp](https://github.com/St5sz2Jk/pbr-recomp), the PC port of Pokémon Battle Revolution. The Pokémon of the game (#1 to #493, without Spinda) get the models and motions of Pokémon Ultra Sun, with their shiny colours, forms and female versions.
+A mod for [pbr-recomp](https://github.com/St5sz2Jk/pbr-recomp), the PC port of Pokémon Battle Revolution. The Pokémon of the game (#1 to #493) get the models and motions of Pokémon Ultra Sun, with their shiny colours, forms and female versions.
 
 **There are no models here, and there never will be.** This is the program that makes the mod on your computer, from your own copies of both games.
 
@@ -31,7 +31,7 @@ It takes about four minutes on a fast processor, longer on others, and puts the 
 **Do not share the finished mod.** It contains data of the games.
 
 ## Known limits
-- Spinda keeps its old model, because the game draws its spots.
+- Spinda needs pbr-recomp from 31 December 2026 or later, which moves its spots to where its personality says. Older versions show them in the wrong places.
 - Each new model takes over the timing and the effect points of the old one, so a few motions do not fit perfectly.
 - Only Ultra Sun was tested. Ultra Moon has the same layout and may work.
 - Tested on Linux. The program is plain Python and should run elsewhere too.

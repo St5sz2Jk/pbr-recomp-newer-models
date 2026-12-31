@@ -4,6 +4,7 @@ It takes the place of STAND_IN: the game finds animations and effect points by n
 import sys; sys.dont_write_bytecode = True; sys.path[:0] = [sys.argv[1]]
 import math, struct, json, os, re
 import numpy as np
+import spots
 import rom3ds, gfmodel, gfmotion, gftexture, unfsys, sdr
 from sdrwrite import *
 HERE, DISC, OUT = os.path.dirname(os.path.abspath(__file__)), os.environ['PBR_DISC'], os.environ['PBR_OUT']
@@ -197,8 +198,9 @@ def flame(n, tex, shift):
     if smoky(col): b = np.zeros(3)
     body[..., 3] = (gas.cover(int(n[-1]), H) if tag == 92 and n.startswith('FireGeomL') else (1 - .35 * H) * .4 if 'ghos' in shader[n] else .55 * np.clip((1 - H) * 2.5, 0, 1) if smoky(col) else 1 - .35 * H)[:, None]; out = np.full(shape.shape + (4,), 255.); out[..., 3] = shape * 255
     return out.round().astype(np.uint8), (body * 255).round().astype(np.uint8), flick, b
+spotted = {n for n in materials if number == 327 and n in spots.LAYERS} # Spinda's
 def shared(n): # materials that would come out the same are one: every mesh costs an upload of the whole body
-    m = materials[n]; tc = m['tex_coords'][0]; return like.setdefault((tc['name'], tc['wrap_u'], tc['wrap_v'], bool(m['blend_enabled']), 'Eye' in n, n if n in adds or n in ball or n in wings or n in late or n in shell else 0), n)
+    m = materials[n]; tc = m['tex_coords'][0]; return like.setdefault((tc['name'], tc['wrap_u'], tc['wrap_v'], bool(m['blend_enabled']), 'Eye' in n, n if n in adds or n in ball or n in wings or n in late or n in shell or n in spotted else 0), n)
 for mesh, s in subs:
     fire = s['name'] in flames; sc, tr = (None, None) if fire else cell(s['name'], idle, 0); base = len(verts); ub = len(uvs)
     for p, n, w in zip(s['positions'], s['normals'], s['weights']):
@@ -209,6 +211,7 @@ for mesh, s in subs:
         verts.append((np.array(p[:3]) * UNIT, np.array(n[:3]), [(b, k / tot) for b, k in ws if k / tot > 0.004] or [(0, 1.0)]))
     if s['name'] in ball: verts[base:] = [(v[0] + .025 * np.ptp([x[0] for x in verts[base:]], axis=0).min() * v[1] / (np.linalg.norm(v[1]) or 1), *v[1:]) for v in verts[base:]] # it lies on a white ball of the same size
     if s['name'] in ball: uvs.extend((.5 + .48 * n[0] / (np.linalg.norm(n[:3]) or 1), .5 - .48 * n[1] / (np.linalg.norm(n[:3]) or 1)) for n in s['normals']); where_ball[s['name']] = np.array([(sc * (np.array(u[:2]) - tr)) for u in s['uv0']])
+    elif s['name'] in spotted: uvs.extend(spots.where(s['name'], np.array(p[:3]) * UNIT) for p in s['positions'])
     elif fire: here, there = bake(s); along.update((ub + i, (q[0], 1 - q[1])) for i, q in enumerate(there)); uvs.extend((q[0], 1 - q[1]) for q in here)
     else: uvs.extend((q[0], 1 - q[1]) for q in (sc * (np.array(u[:2]) - tr) for u in s['uv0']))
     T = tris.setdefault(s['name'] if fire else shared(s['name']), []); T.extend((base + a, base + c, base + b, ub + a, ub + c, ub + b) for a, b, c in s['triangles'])
@@ -446,6 +449,7 @@ def build(shiny):
             e = tex[ball[n]].copy(); e[..., :3] = np.clip((e[..., :3].mean(2, keepdims=True).astype(float) - 95) * 8, 12, 236) if number in (46, 347) else e[..., :3]; e[..., :3] = e[..., :3] * k / 255; e[..., 3] = 255; m = dict(look[n], tex_coords=[dict(name='ball ' + n, wrap_u=0, wrap_v=0)]); tex['ball ' + n] = e
         elif number == 378 and n.startswith('BodyC'): # Regice's eyes glow by themselves
             m = look[n]; tc = dict(m['tex_coords'][0]); e = tex[tc['name']].copy(); k = tex[m['tex_coords'][1]['name']][..., :1] / 255.; e[..., :3] = e[..., :3] * (1 - k) + np.array((255, 214, 50)) * k; tc['name'] = 'glow ' + n; tex[tc['name']] = e; m = dict(m, tex_coords=[tc])
+        elif n in spotted: m = look[n]; tc = dict(m['tex_coords'][0], wrap_u=0, wrap_v=0); e = spots.picture(tex[tc['name']], tex[m['tex_coords'][1]['name']]); tc['name'] = 'spot ' + n; m = dict(m, tex_coords=[tc]); tex[tc['name']] = e
         elif n in adds: # light that is added: its brightness becomes the cover
             m = look[n]; tc = dict(m['tex_coords'][0]); e = tex[tc['name']].astype(float); a = e[..., :3].max(2); e[..., :3] *= 255 / np.maximum(a, 1)[..., None]; e[..., 3] = a * .85; tc['name'] = 'add ' + n; m = dict(m, tex_coords=[tc]); tex[tc['name']] = e.clip(0, 255).astype(np.uint8)
         elif n in wings:
@@ -457,7 +461,7 @@ def build(shiny):
         else: m = look[n]
         tc = m['tex_coords'][0]; key = (tc['name'], tc['wrap_u'], tc['wrap_v'], bool(m['blend_enabled']))
         if key not in made: made[key] = texture(f, tex[tc['name']], GXWRAP[tc['wrap_u']], GXWRAP[tc['wrap_v']], key[3])
-        uv = f.add(bytes.fromhex('01040005') + struct.pack('>5f', 0, 0, 0, 1, 1)); stage = f.add(bytes.fromhex('0000ffff00000000')); keys = 0
+        uv = f.add(bytes.fromhex('01040005') + struct.pack('>5f', *(spots.step(n) if n in spotted else (0, 0)), 0, 1, 1)); stage = f.add(bytes.fromhex('0000ffff00000000')); keys = 0
         if 'Eye' in n:
             sc, tr = cell(n, idle, 0); L = []
             grid = 1 if not (GEN9 or ZA) or len(getattr(sh, 'lids', {}).get(n, ())) > 1 else np.array(sc)

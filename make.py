@@ -7,7 +7,6 @@ Options: --jobs N (default: one for each two processors), --only 25,133 (these P
 import shutil, argparse, os, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__)); OUT = os.path.join(HERE, 'out'); MOD = 'Current Pokemon, newer models'
-SPINDA = 327 # its spots are drawn by the game, so it keeps the model of the disc
 
 def models(n): # how many the disc has of it: forms, or a male and a female one
     two = {int(x) for x in open(os.path.join(HERE, 'two.txt')).read().split()}
@@ -24,8 +23,8 @@ def main():
     sys.path.insert(0, os.path.join(HERE, 'readers')); import rom3ds
     try: rom3ds.Rom3DS(game).read_pokemon_slot(25)
     except Exception as e: sys.exit('cannot read %s (%s). It has to be a decrypted .3ds file of Pokemon Ultra Sun.' % (game, e))
-    numbers = [int(x) for x in a.only.split(',') if x] or [n for n in range(1, 494) if n != SPINDA]
-    if any(not 1 <= n <= 493 or n == SPINDA for n in numbers): sys.exit('only numbers from 1 to 493, and not 327 (Spinda)')
+    numbers = [int(x) for x in a.only.split(',') if x] or list(range(1, 494))
+    if any(not 1 <= n <= 493 for n in numbers): sys.exit('only numbers from 1 to 493')
     files = os.path.join(os.path.abspath(a.port), 'mods', MOD, 'files')
     for d in (os.path.join(OUT, 'parts'), os.path.join(OUT, 'log'), files): os.makedirs(d, exist_ok=True)
     env = dict(os.environ, PBR_DISC=disc, PBR_OUT=OUT, OPENBLAS_NUM_THREADS='1', PYTHONIOENCODING='utf-8'); failed = []; done = [0]; start = time.time()
